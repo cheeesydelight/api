@@ -1,71 +1,98 @@
 const express = require('express');
 const path = require('path');
-const crypto = require('crypto');
+const { v4: uuidv4 } = require('uuid');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-const TOKEN_SECRET = process.env.TOKEN_SECRET || 'roleplay-api-secret';
 const INTERNAL_KEY = process.env.INTERNAL_KEY || 'dev-access-please';
+
+const users = new Map();
+const usernameIndex = new Map();
+const recentRequests = new Map();
+
+const RATE_LIMIT_WINDOW_MS = 900;
+const RANDOM_BACKOFF_CHANCE = 0.02;
 
 app.use(express.json({ limit: '1mb' }));
 app.use(express.static(path.join(__dirname, 'public')));
 
-const users = new Map();
-const usernameIndex = new Map();
-
-function createToken(user) {
-  const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
-  const payload = Buffer.from(
-    JSON.stringify({
-      sub: user.id,
-      username: user.username,
-      role: user.role,
-      iat: Date.now(),
-    })
-  ).toString('base64url');
-  const signature = crypto
-    .createHmac('sha256', TOKEN_SECRET)
-    .update(`${header}.${payload}`)
-    .digest('base64url');
-
-  return `${header}.${payload}.${signature}`;
-}
-
-function safeCompare(a, b) {
-  const bufA = Buffer.from(a);
-  const bufB = Buffer.from(b);
-
-  if (bufA.length !== bufB.length) {
-    return false;
+app.use((req, res, next) => {
+  if (!req.path.startsWith('/api/')) {
+    return next();
   }
 
-  return crypto.timingSafeEqual(bufA, bufB);
+  const key = `${req.ip}:${req.method}:${req.path}`;
+  const now = Date.now();
+  const lastSeen = recentRequests.get(key);
+
+  if (lastSeen && now - lastSeen < RATE_LIMIT_WINDOW_MS) {
+    recentRequests.set(key, now);
+    scheduleCleanup(key);
+    return res.status(429).json({
+      message: 'Too many requests. Slow down.',
+      at: isoNow(),
+    });
+  }
+
+  if (Math.random() < RANDOM_BACKOFF_CHANCE) {
+    recentRequests.set(key, now);
+    scheduleCleanup(key);
+    return res.status(429).json({
+      message: 'Service is catching its breath. Try again soon.',
+      at: isoNow(),
+    });
+  }
+
+  recentRequests.set(key, now);
+  scheduleCleanup(key);
+  return next();
+});
+
+function scheduleCleanup(key) {
+  setTimeout(() => recentRequests.delete(key), RATE_LIMIT_WINDOW_MS * 4);
 }
 
-function verifyToken(token) {
-  if (!token) {
+function isoNow() {
+  return new Date().toISOString();
+}
+
+function createToken(user) {
+  const payload = {
+    id: user.id,
+    role: user.role,
+    exp: Date.now() + 60 * 60 * 1000,
+  };
+  const encoded = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  return `${encoded}.simulated-signature`;
+}
+
+function decodeToken(token) {
+  if (!token || typeof token !== 'string') {
     throw new Error('Token missing');
   }
 
-  const parts = token.split('.');
-  if (parts.length !== 3) {
+  const [encodedPayload] = token.split('.');
+  if (!encodedPayload) {
     throw new Error('Malformed token');
   }
 
-  const [header, payload, signature] = parts;
-  const expected = crypto
-    .createHmac('sha256', TOKEN_SECRET)
-    .update(`${header}.${payload}`)
-    .digest('base64url');
-
-  if (!safeCompare(signature, expected)) {
-    throw new Error('Invalid signature');
+  let payload;
+  try {
+    const raw = Buffer.from(encodedPayload, 'base64url').toString('utf8');
+    payload = JSON.parse(raw);
+  } catch (error) {
+    throw new Error('Malformed token');
   }
 
-  const payloadJson = Buffer.from(payload, 'base64url').toString('utf8');
-  const data = JSON.parse(payloadJson);
+  if (typeof payload.id !== 'string' || typeof payload.role !== 'string') {
+    throw new Error('Invalid token payload');
+  }
 
-  return data;
+  if (typeof payload.exp === 'number' && payload.exp < Date.now()) {
+    throw new Error('Token expired');
+  }
+
+  return payload;
 }
 
 function authenticate(req, res, next) {
@@ -74,17 +101,16 @@ function authenticate(req, res, next) {
     return res.status(401).json({ message: 'Authentication required.' });
   }
 
-  const token = authHeader.slice(7);
+  const token = authHeader.slice('Bearer '.length);
   try {
-    const payload = verifyToken(token);
-    const user = users.get(payload.sub);
+    const payload = decodeToken(token);
+    const user = users.get(payload.id);
 
     if (!user) {
       return res.status(401).json({ message: 'Session no longer valid.' });
     }
 
     req.user = user;
-    req.tokenPayload = payload;
     next();
   } catch (error) {
     return res.status(401).json({ message: 'Invalid or expired token.' });
@@ -107,25 +133,25 @@ app.post('/api/v1/users', (req, res) => {
     return res.status(409).json({ message: 'Username already exists.' });
   }
 
-  const id = crypto.randomUUID();
-  const createdAt = new Date().toISOString();
-  const userRecord = {
+  const id = uuidv4();
+  const now = isoNow();
+  const record = {
     id,
     username: username.trim(),
     password,
     role: 'user',
-    createdAt,
-    updatedAt: createdAt,
+    createdAt: now,
+    updatedAt: now,
   };
 
-  users.set(id, userRecord);
+  users.set(id, record);
   usernameIndex.set(normalizedUsername, id);
 
   return res.status(201).json({
     id,
-    username: userRecord.username,
-    role: userRecord.role,
-    createdAt,
+    username: record.username,
+    role: record.role,
+    createdAt: now,
     message: 'Welcome — you created an account! Think you found the flag?',
   });
 });
@@ -145,7 +171,6 @@ app.post('/api/v1/login', (req, res) => {
   }
 
   const user = users.get(userId);
-
   if (!user || user.password !== password) {
     return res.status(401).json({ message: 'Invalid credentials.' });
   }
@@ -155,24 +180,42 @@ app.post('/api/v1/login', (req, res) => {
   return res.json({
     token,
     message: 'Logged in',
-    issuedAt: new Date().toISOString(),
+    issuedAt: isoNow(),
   });
 });
 
 app.get('/api/v1/me', authenticate, (req, res) => {
-  const { id, username, role, createdAt, updatedAt } = req.user;
-  return res.json({ id, username, role, createdAt, updatedAt });
+  const { id, username, role } = req.user;
+  return res.json({
+    id,
+    username,
+    role,
+    retrievedAt: isoNow(),
+  });
 });
 
 app.post('/api/v1/flag', authenticate, (req, res) => {
-  if (req.user.role === 'admin') {
+  const auditHold = Math.random() < 0.08;
+
+  if (req.user.role === 'admin' && !auditHold) {
     return res.json({
       flag: 'ctf7{ap!_4r3_fUn}',
       message: 'Administrator access verified.',
+      at: isoNow(),
     });
   }
 
-  return res.status(403).json({ message: "You really thought it's that easy? Access denied." });
+  if (req.user.role === 'admin') {
+    return res.status(403).json({
+      message: 'Audit controls temporarily locked this endpoint. Try again shortly.',
+      at: isoNow(),
+    });
+  }
+
+  return res.status(403).json({
+    message: "You really thought it's that easy? Access denied.",
+    at: isoNow(),
+  });
 });
 
 app.post('/internal/v1/set-role', (req, res) => {
@@ -186,14 +229,18 @@ app.post('/internal/v1/set-role', (req, res) => {
     return res.status(400).json({ message: 'userId and role are required.' });
   }
 
+  const normalizedRole = role.trim().toLowerCase();
+  if (normalizedRole !== 'user' && normalizedRole !== 'admin') {
+    return res.status(400).json({ message: 'Unsupported role.' });
+  }
+
   const user = users.get(userId);
   if (!user) {
     return res.status(404).json({ message: 'User not found.' });
   }
 
-  const updatedAt = new Date().toISOString();
-  user.role = role;
-  user.updatedAt = updatedAt;
+  user.role = normalizedRole;
+  user.updatedAt = isoNow();
 
   return res.json({
     message: 'Role updated.',
@@ -201,14 +248,14 @@ app.post('/internal/v1/set-role', (req, res) => {
       id: user.id,
       username: user.username,
       role: user.role,
-      updatedAt,
+      updatedAt: user.updatedAt,
     },
   });
 });
 
 app.use((req, res, next) => {
   if (req.path.startsWith('/api/')) {
-    return res.status(404).json({ message: 'Endpoint not found.' });
+    return res.status(404).json({ message: 'Endpoint not found.', at: isoNow() });
   }
   return next();
 });
@@ -219,7 +266,10 @@ app.get('*', (req, res) => {
 
 app.use((err, req, res, next) => {
   console.error(err);
-  res.status(500).json({ message: 'Unexpected server error.' });
+  if (res.headersSent) {
+    return next(err);
+  }
+  return res.status(500).json({ message: 'Unexpected server error.', at: isoNow() });
 });
 
 app.listen(PORT, () => {

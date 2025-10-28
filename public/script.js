@@ -12,6 +12,7 @@ const sessionIndicator = document.getElementById('session-indicator');
 const useSessionButton = document.getElementById('use-session');
 const formatBodyButton = document.getElementById('format-body');
 
+const LAST_REQUEST_KEY = 'roleplay-last-request';
 let storedToken = null;
 
 function syncStoredToken() {
@@ -58,6 +59,60 @@ function buildHeadersString(headers) {
     .join('\n');
 }
 
+function saveLastRequest() {
+  const payload = {
+    method: methodSelect.value,
+    path: pathInput.value,
+    headers: headersInput.value,
+    body: bodyInput.value,
+  };
+
+  try {
+    window.localStorage.setItem(LAST_REQUEST_KEY, JSON.stringify(payload));
+  } catch (error) {
+    // Swallow storage errors silently
+  }
+}
+
+function restoreLastRequest() {
+  let raw;
+  try {
+    raw = window.localStorage.getItem(LAST_REQUEST_KEY);
+  } catch (error) {
+    return;
+  }
+
+  if (!raw) {
+    return;
+  }
+
+  try {
+    const payload = JSON.parse(raw);
+    const availableMethods = Array.from(methodSelect.options).map((option) => option.value.toUpperCase());
+
+    if (typeof payload.method === 'string') {
+      const upperMethod = payload.method.toUpperCase();
+      if (availableMethods.includes(upperMethod)) {
+        methodSelect.value = upperMethod;
+      }
+    }
+
+    if (typeof payload.path === 'string') {
+      pathInput.value = payload.path;
+    }
+
+    if (typeof payload.headers === 'string') {
+      headersInput.value = payload.headers;
+    }
+
+    if (typeof payload.body === 'string') {
+      bodyInput.value = payload.body;
+    }
+  } catch (error) {
+    window.localStorage.removeItem(LAST_REQUEST_KEY);
+  }
+}
+
 async function sendRequest() {
   const method = methodSelect.value.trim().toUpperCase();
   let path = pathInput.value.trim();
@@ -67,6 +122,9 @@ async function sendRequest() {
   const headers = parseHeaders(headersInput.value);
   const options = { method, headers: { ...headers } };
   let bodyContent = bodyInput.value.trim();
+
+  saveLastRequest();
+
   if (method !== 'GET' && method !== 'HEAD' && bodyContent) {
     try {
       const parsed = JSON.parse(bodyContent);
@@ -80,25 +138,31 @@ async function sendRequest() {
       return;
     }
   }
+
   if ((method === 'GET' || method === 'HEAD') && options.body) {
     delete options.body;
   }
+
   const url = path.startsWith('http') ? path : `${path}`;
   const start = performance.now();
+
   try {
     const res = await fetch(url, options);
     const elapsed = Math.round(performance.now() - start);
     const text = await res.text();
     let parsedBody = null;
+
     try {
       parsedBody = text ? JSON.parse(text) : null;
     } catch (error) {
       parsedBody = text || null;
     }
+
     const headersObj = {};
     res.headers.forEach((value, key) => {
       headersObj[key] = value;
     });
+
     statusLine.textContent = `${res.status} ${res.statusText || ''} · ${elapsed}ms`;
     responseOutput.textContent = JSON.stringify(
       {
@@ -109,6 +173,7 @@ async function sendRequest() {
       null,
       2
     );
+
     if (parsedBody && parsedBody.token) {
       storeToken(parsedBody.token);
     }
@@ -144,6 +209,7 @@ useSessionButton.addEventListener('click', () => {
   const headers = parseHeaders(headersInput.value);
   headers.Authorization = `Bearer ${storedToken}`;
   headersInput.value = buildHeadersString(headers);
+  saveLastRequest();
 });
 
 formatBodyButton.addEventListener('click', () => {
@@ -154,11 +220,18 @@ formatBodyButton.addEventListener('click', () => {
   try {
     const parsed = JSON.parse(raw);
     bodyInput.value = JSON.stringify(parsed, null, 2);
+    saveLastRequest();
   } catch (error) {
     statusLine.textContent = 'Unable to format body';
   }
 });
 
+methodSelect.addEventListener('change', saveLastRequest);
+pathInput.addEventListener('input', saveLastRequest);
+headersInput.addEventListener('input', saveLastRequest);
+bodyInput.addEventListener('input', saveLastRequest);
+
 syncStoredToken();
+restoreLastRequest();
 statusLine.textContent = 'Awaiting request…';
 responseOutput.textContent = JSON.stringify({}, null, 2);
