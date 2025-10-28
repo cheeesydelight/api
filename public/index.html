@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>RolePlay API</title>
+  <link rel="stylesheet" href="style.css" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="header">
+      <div>
+        <h1>RolePlay API</h1>
+        <p class="tagline">Create accounts. Test roles. Keep it simple.</p>
+      </div>
+      <div class="header-actions">
+        <button id="docs-button" class="ghost-button">API Docs</button>
+        <div class="session-indicator" id="session-indicator">No active session</div>
+      </div>
+    </header>
+
+    <main class="console-area">
+      <section class="request-panel">
+        <div class="request-line">
+          <select id="method-select" class="method-select">
+            <option>POST</option>
+            <option>GET</option>
+            <option>PATCH</option>
+            <option>PUT</option>
+            <option>DELETE</option>
+          </select>
+          <input id="path-input" class="path-input" type="text" value="/api/v1/users" spellcheck="false" />
+          <button id="send-button" class="primary-button">Send</button>
+        </div>
+        <div class="panels">
+          <div class="panel">
+            <div class="panel-header">
+              <span>Headers</span>
+              <button id="use-session" class="mini-button" title="Inject Authorization header">Use session token</button>
+            </div>
+            <textarea id="headers-input" class="code-input" placeholder="Authorization: Bearer &lt;token&gt;">Content-Type: application/json</textarea>
+          </div>
+          <div class="panel">
+            <div class="panel-header">
+              <span>Body</span>
+              <button id="format-body" class="mini-button" title="Format JSON body">Format</button>
+            </div>
+            <textarea id="body-input" class="code-input" placeholder='{"username":"player","password":"hunter2"}'></textarea>
+          </div>
+        </div>
+      </section>
+      <section class="response-panel">
+        <div class="response-header">
+          <span>Response</span>
+          <span id="status-line" class="status-line">Awaiting request…</span>
+        </div>
+        <pre id="response-output" class="response-output">{}</pre>
+      </section>
+    </main>
+  </div>
+
+  <div class="modal-overlay" id="docs-modal">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>API Reference</h2>
+        <button id="close-docs" class="ghost-button">Close</button>
+      </div>
+      <div class="modal-body">
+        <p>Minimal endpoints for quick testing. Not every path is guaranteed to stick around.</p>
+        <ul class="docs-list">
+          <li><strong>POST</strong> <code>/api/v1/users</code> — Create an account. Body: <code>{"username","password"}</code>.</li>
+          <li><strong>POST</strong> <code>/api/v1/login</code> — Exchange credentials for a session token.</li>
+          <li><strong>GET</strong> <code>/api/v1/me</code> — Inspect the current session user.</li>
+          <li><strong>POST</strong> <code>/api/v1/flag</code> — Experimental audit endpoint. Requires authorization.</li>
+          <li><strong>GET</strong> <code>/api/v1/sandbox</code> — (beta) Internal testing route. Availability varies.</li>
+        </ul>
+        <div class="sample-block">
+          <span class="sample-title">Sample request</span>
+          <pre>{
+  "method": "POST",
+  "path": "/api/v1/login",
+  "headers": {
+    "Content-Type": "application/json"
+  },
+  "body": {
+    "username": "demo",
+    "password": "demo123"
+  }
+}</pre>
+        </div>
+        <p class="footnote">Tip: Keep an eye on unusual response headers. Ops likes to toggle "internal" traces without warning.</p>
+      </div>
+    </div>
+  </div>
+
+  <span class="whisper" aria-hidden="true">devnote:/internal/v1/set-role</span>
+
+  <script src="script.js" defer></script>
+</body>
+</html>
